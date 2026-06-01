@@ -1,0 +1,56 @@
+# Copy this file to a private deployment file, then edit the paths and host names.
+
+[project]
+# Usually omit this and pass -p, or run labrun from the project directory.
+# root = "/path/to/my-project"
+
+[sync]
+exclude = [
+  ".git/",
+  "__pycache__/",
+  "*.pyc",
+  ".pytest_cache/",
+  ".mypy_cache/",
+  ".ruff_cache/",
+  ".venv/",
+  "venv/",
+  "env/",
+  "node_modules/",
+  "wandb/",
+  "runs/",
+  "outputs/",
+  "checkpoints/",
+  "*.pt",
+  "*.pth",
+  "*.ckpt",
+  "*.safetensors",
+  "*.onnx",
+  "*.bin",
+]
+
+[results]
+paths = ["logs", "outputs", "runs", "checkpoints"]
+
+[servers.gpu_box]
+ssh = "user@example.com"
+port = 22
+
+[hosts.train]
+server = "gpu_box"
+remote_root = "/remote/path/to/my-project"
+shell = "bash"
+env = [
+  "export PATH=/remote/path/to/venv/bin:$PATH",
+]
+setup = [
+  "python3 --version",
+  "python3 -m pip install -r requirements.txt",
+]
+
+[hosts.quick]
+ssh = "user@example.com"
+remote_root = "/remote/path/to/my-project"
+shell = "bash"
+setup = [
+  "python3 --version",
+]

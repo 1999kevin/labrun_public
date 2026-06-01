@@ -1,0 +1,10 @@
+# Copy this file to servers.toml and replace the placeholder values.
+# Do not commit real private addresses, usernames, or passwords.
+
+[servers.gpu_box]
+ssh = "user@example.com"
+port = 22
+ssh_options = ["-o", "StrictHostKeyChecking=accept-new"]
+
+[servers.ssh_config_alias]
+ssh = "my-ssh-config-alias"

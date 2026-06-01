@@ -1,0 +1,46 @@
+[project]
+# Usually omit this and pass -p, or run labrun from the project directory.
+# root = "/path/to/my-project"
+
+[sync]
+exclude = [
+  ".git/",
+  ".venv/",
+  "__pycache__/",
+  ".pytest_cache/",
+  ".mypy_cache/",
+  ".ruff_cache/",
+  "node_modules/",
+  "wandb/",
+  "runs/",
+  "outputs/",
+  "checkpoints/",
+  "*.pyc",
+  "*.pt",
+  "*.pth",
+  "*.ckpt",
+]
+
+[results]
+paths = ["logs", "outputs", "runs", "checkpoints"]
+
+[servers.example_gpu]
+ssh = "user@example.com"
+port = 22
+
+[hosts.example_gpu]
+server = "example_gpu"
+remote_root = "/remote/path/to/my-project"
+shell = "bash"
+setup = [
+  "python3 -m venv .venv",
+  ". .venv/bin/activate && pip install -U pip && pip install -r requirements.txt",
+]
+
+[hosts.example_alias]
+ssh = "server-alias-from-ssh-config"
+remote_root = "/remote/path/to/my-project"
+shell = "bash"
+setup = [
+  "python3 --version",
+]
