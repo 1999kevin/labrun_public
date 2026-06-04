@@ -39,6 +39,14 @@ class Server:
 
 
 @dataclass(frozen=True)
+class SlurmConfig:
+    partition: str
+    gpus: int
+    time: str
+    extra_args: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class Host:
     name: str
     server: Server
@@ -48,6 +56,8 @@ class Host:
     excludes: tuple[str, ...]
     result_paths: tuple[str, ...]
     shell: str
+    scheduler: str
+    slurm: SlurmConfig
 
 
 @dataclass(frozen=True)
@@ -80,7 +90,7 @@ def main(argv: list[str] | None = None) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="labrun",
-        description="Sync local code to SSH hosts and run experiments in tmux.",
+        description="Sync local code to SSH hosts and run experiments remotely.",
     )
     parser.add_argument(
         "-c",
@@ -124,11 +134,20 @@ def build_parser() -> argparse.ArgumentParser:
     setup.add_argument("host")
     setup.set_defaults(func=cmd_setup)
 
-    run = sub.add_parser("run", help="Sync code and run a command in a remote tmux session.")
+    run = sub.add_parser("run", help="Sync code and run a command remotely.")
     run.add_argument("host")
     run.add_argument("command", nargs=argparse.REMAINDER, help="Command to run remotely.")
     run.add_argument("--name", help="Run name. Defaults to a timestamp.")
     run.add_argument("--no-sync", action="store_true", help="Skip rsync before running.")
+    run.add_argument("--partition", help="Slurm partition for scheduler='slurm' hosts.")
+    run.add_argument("--gpus", type=int, help="GPU count for scheduler='slurm' hosts.")
+    run.add_argument("--time", help="Slurm time limit, for example 02:00:00.")
+    run.add_argument(
+        "--slurm-arg",
+        action="append",
+        default=(),
+        help="Extra argument passed to gpu-sbatch. Can be used multiple times.",
+    )
     run.set_defaults(func=cmd_run)
 
     exec_cmd = sub.add_parser("exec", help="Sync code and run a command in the foreground.")
@@ -161,7 +180,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def cmd_hosts(config: Config, _args: argparse.Namespace) -> int:
     for host in config.hosts.values():
-        print(f"{host.name}\t{host.server.name}\t{host.server.ssh}\t{host.remote_root}")
+        print(f"{host.name}\t{host.server.name}\t{host.scheduler}\t{host.server.ssh}\t{host.remote_root}")
     return 0
 
 
@@ -215,6 +234,11 @@ def cmd_run(config: Config, args: argparse.Namespace) -> int:
         sync_project(config, host, delete=False)
 
     run_name = args.name or dt.datetime.now().strftime("run-%Y%m%d-%H%M%S")
+    if host.scheduler == "slurm":
+        return run_slurm(host, run_name, command, args)
+    if host.scheduler != "tmux":
+        raise LabrunError(f"hosts.{host.name}.scheduler must be 'tmux' or 'slurm'")
+
     session = tmux_session(run_name)
     log_path = f"logs/{shell_quote(run_name)}.log"
     logged_command = f"{with_host_env(host, command)} 2>&1 | tee -a {log_path}"
@@ -248,13 +272,16 @@ def cmd_logs(config: Config, args: argparse.Namespace) -> int:
     host = get_host(config, args.host)
     flag = "-n +1" if args.no_follow else "-n +1 -f"
     log = f"logs/{shell_quote(args.run_name)}.log"
-    ssh(host, remote_cd(host, f"tail {flag} {log}"), check=True, interactive=True)
+    ssh(host, remote_cd(host, f"mkdir -p logs && touch {log} && tail {flag} {log}"), check=True, interactive=True)
     return 0
 
 
 def cmd_status(config: Config, args: argparse.Namespace) -> int:
     host = get_host(config, args.host)
-    ssh(host, "tmux list-sessions || true", check=True)
+    if host.scheduler == "slurm":
+        ssh(host, 'squeue -u "$USER" -o "%.18i %.9P %.30j %.8u %.2t %.10M %.10l %.40R" || true', check=True)
+    else:
+        ssh(host, "tmux list-sessions || true", check=True)
     return 0
 
 
@@ -279,6 +306,59 @@ def cmd_shell(config: Config, args: argparse.Namespace) -> int:
     host = get_host(config, args.host)
     ssh(host, remote_cd(host, with_host_env(host, f"exec {host.shell}")), check=True, interactive=True)
     return 0
+
+
+def run_slurm(host: Host, run_name: str, command: str, args: argparse.Namespace) -> int:
+    partition = args.partition or host.slurm.partition
+    gpus = args.gpus if args.gpus is not None else host.slurm.gpus
+    time_limit = args.time or host.slurm.time
+    if gpus < 1:
+        raise LabrunError("--gpus must be >= 1")
+
+    script_path = f"logs/{run_name}.sbatch.sh"
+    log_path = f"logs/{run_name}.log"
+    script = slurm_batch_script(host, command)
+    sbatch_args = [
+        "gpu-sbatch",
+        "-p",
+        partition,
+        f"--gres=gpu:{gpus}",
+        f"--time={time_limit}",
+        f"--job-name={slurm_job_name(run_name)}",
+        f"--output={log_path}",
+        *host.slurm.extra_args,
+        *tuple(args.slurm_arg),
+        script_path,
+    ]
+    remote_command = (
+        "mkdir -p logs && "
+        f"cat > {shell_quote(script_path)} <<'LABRUN_SLURM_SCRIPT'\n"
+        f"{script}\n"
+        "LABRUN_SLURM_SCRIPT\n"
+        f"chmod +x {shell_quote(script_path)} && "
+        + " ".join(shell_quote(arg) for arg in sbatch_args)
+    )
+    ssh(host, remote_cd(host, remote_command), check=True, interactive=True)
+    print(f"Submitted {run_name} on {host.name} with Slurm.")
+    print(f"Partition: {partition}")
+    print(f"GPUs: {gpus}")
+    print(f"Time: {time_limit}")
+    print(f"Script: {host.remote_root}/logs/{run_name}.sbatch.sh")
+    print(f"Log: {host.remote_root}/logs/{run_name}.log")
+    return 0
+
+
+def slurm_batch_script(host: Host, command: str) -> str:
+    lines = [
+        "#!/bin/bash",
+        "set -e",
+        'echo "JOB_ID=${SLURM_JOB_ID:-}"',
+        'echo "CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-}"',
+        "nvidia-smi || true",
+    ]
+    lines.extend(host.env)
+    lines.append(command)
+    return "\n".join(lines)
 
 
 def load_config(config_path: Path | None, project_arg: Path) -> Config:
@@ -313,8 +393,27 @@ def load_config(config_path: Path | None, project_arg: Path) -> Config:
             excludes=global_excludes + host_excludes,
             result_paths=tuple(item.get("result_paths", global_results)),
             shell=str(item.get("shell", "bash")),
+            scheduler=str(item.get("scheduler", "tmux")),
+            slurm=parse_slurm_config(name, item),
         )
     return Config(path=path, project=project, servers=servers, hosts=hosts)
+
+
+def parse_slurm_config(host_name: str, item: dict) -> SlurmConfig:
+    raw = item.get("slurm", {})
+    if raw is None:
+        raw = {}
+    if not isinstance(raw, dict):
+        raise LabrunError(f"hosts.{host_name}.slurm must be a table")
+    gpus = int(raw.get("gpus", 1))
+    if gpus < 1:
+        raise LabrunError(f"hosts.{host_name}.slurm.gpus must be >= 1")
+    return SlurmConfig(
+        partition=str(raw.get("partition", "normal")),
+        gpus=gpus,
+        time=str(raw.get("time", "02:00:00")),
+        extra_args=tuple(str(arg) for arg in raw.get("extra_args", ())),
+    )
 
 
 def load_servers(data: dict, config_path: Path) -> dict[str, Server]:
@@ -522,6 +621,11 @@ def shell_quote(value: str) -> str:
 def tmux_session(run_name: str) -> str:
     cleaned = "".join(ch if ch.isalnum() or ch in "._-" else "-" for ch in run_name)
     return f"labrun-{cleaned}"
+
+
+def slurm_job_name(run_name: str) -> str:
+    cleaned = "".join(ch if ch.isalnum() or ch in "._-" else "-" for ch in run_name)
+    return f"labrun-{cleaned}"[:128]
 
 
 class LabrunError(Exception):

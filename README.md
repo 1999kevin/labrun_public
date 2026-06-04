@@ -2,7 +2,7 @@
 
 `labrun` is a small SSH/rsync experiment runner. It keeps your source code on
 your local machine, syncs it to a remote server, runs commands over SSH, launches
-long jobs in `tmux`, tails logs, and pulls selected result folders back.
+long jobs in `tmux` or Slurm, tails logs, and pulls selected result folders back.
 
 ## Layout
 
@@ -106,6 +106,45 @@ $LABRUN -c $CFG -p $PROJECT pull train
 `run`, `exec`, and `setup` sync before running by default. Add `--no-sync` to
 `run` or `exec` when you intentionally want to reuse the remote copy.
 
+### Slurm Hosts
+
+For clusters where GPU programs must be submitted through Slurm, set
+`scheduler = "slurm"` on the host. `labrun run` will write
+`logs/<run_id>.sbatch.sh` on the remote machine and submit it with `gpu-sbatch`.
+
+```toml
+[hosts.slurm_train]
+server = "slurm_cluster"
+remote_root = "/remote/path/to/my-project"
+shell = "bash"
+scheduler = "slurm"
+env = [
+  "source ~/miniconda3/etc/profile.d/conda.sh",
+  "conda activate myenv",
+]
+
+[hosts.slurm_train.slurm]
+partition = "normal"
+gpus = 1
+time = "02:00:00"
+# extra_args = ["--cpus-per-task=8", "--mem=64G"]
+```
+
+Submit with the configured defaults:
+
+```bash
+$LABRUN -c $CFG -p $PROJECT run slurm_train --name exp001 python3 train.py
+```
+
+Override Slurm resources for one run:
+
+```bash
+$LABRUN -c $CFG -p $PROJECT run slurm_train --name exp002 --partition short --gpus 2 --time 04:00:00 torchrun --nproc_per_node=2 train.py
+```
+
+For Slurm hosts, `status` shows `squeue -u "$USER"` and `logs` follows
+`logs/<run_id>.log`.
+
 ## Commands
 
 - `hosts`: list configured hosts.
@@ -115,9 +154,10 @@ $LABRUN -c $CFG -p $PROJECT pull train
 - `fetch <host>`: sync remote project files back to the local project directory.
 - `setup <host>`: run configured setup commands on the remote host.
 - `exec <host> <command>`: sync and run a short foreground command.
-- `run <host> --name <run_id> <command>`: sync and launch a remote `tmux` job.
+- `run <host> --name <run_id> <command>`: sync and launch a remote `tmux` job,
+  or submit a `gpu-sbatch` job for `scheduler = "slurm"` hosts.
 - `logs <host> <run_id>`: print or follow a remote run log.
-- `status <host>`: list remote `tmux` sessions.
+- `status <host>`: list remote `tmux` sessions or Slurm jobs.
 - `pull <host>`: pull configured result folders into `remote_results/`.
 - `shell <host>`: open an interactive shell in the remote project directory.
 
@@ -127,7 +167,8 @@ The remote server needs:
 
 - SSH access.
 - `rsync`.
-- `tmux` for long-running jobs.
+- `tmux` for long-running jobs on plain SSH hosts.
+- `gpu-sbatch` and Slurm commands for Slurm hosts.
 - Any project-specific runtime such as Python, conda, uv, CUDA, or system
   libraries.
 
